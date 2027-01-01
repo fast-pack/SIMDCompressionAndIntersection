@@ -41,9 +41,9 @@ include(GNUInstallDirs)
 # SIMD flags
 #
 # On x86/x64 the code is built for AVX (AVX itself is not required at runtime,
-# but the default build assumes it, matching the Makefile). On AArch64 the SSE
-# intrinsics are mapped to ARM NEON via include/neon_sse.h, and NEON is baseline
-# so no architecture flag is needed.
+# but the default build assumes it, matching the Makefile). On AArch64 the
+# kernels run as native NEON, which is baseline, so no architecture flag is
+# needed.
 # ---------------------------------------------------------------------------
 set(SIMD_FLAGS "")
 if(NOT MSVC)

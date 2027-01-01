@@ -74,8 +74,7 @@ Building and installing with CMake
 ------------------------
 
 A CMake build is also provided. It works on x86/x64 (SSE/AVX) and on 64-bit ARM
-(the SSE intrinsics are mapped to ARM NEON), and it builds the same library and
-tests as the Makefile.
+(native NEON), and it builds the same library and tests as the Makefile.
 
 ```
 cmake -S . -B build
@@ -165,9 +164,12 @@ On x86/x64, a CPU (AMD or Intel) with support for SSE2 (Pentium 4 or better) is
 required while a CPU with SSE 4.1* (Penryn  [2007] processors or better) is
 recommended.
 
-On 64-bit ARM (AArch64, e.g. Apple Silicon and ARM servers), the SSE intrinsics
-are mapped to ARM NEON via `include/neon_sse.h`, so no x86 hardware is needed.
-NEON is baseline on AArch64, so no special compiler flag is required.
+On 64-bit ARM (AArch64, e.g. Apple Silicon and ARM servers), the SIMD kernels
+run as native NEON. Hand-written paths (delta prefix sums, Stream VByte,
+SIMD galloping) use `<arm_neon.h>` directly. Generated bit-packing, search,
+select and Frame-of-Reference kernels compile through `include/neon_sse.h`,
+which lowers each operation to a NEON instruction. NEON is baseline on
+AArch64, so no special compiler flag is required.
 
 A recent GCC (4.7 or better), Clang, Intel or Visual C++ compiler.
 

@@ -12,6 +12,10 @@
  * 64-bit ARM. A few helpers below use AArch64-only reductions/table lookups
  * (vaddvq, vqtbl1q, ...), so 32-bit ARMv7 is intentionally out of scope.
  *
+ * 32-bit lane shuffles lower to DUP/EXT/TBL. On GCC, byte shifts lower to
+ * EXT. Clang already turns the byte-shift loops below into NEON, and that
+ * lowering is kept because it is the fastest Clang sequence for masked VByte.
+ *
  * This code is released under the Apache License Version 2.0, matching the
  * rest of the project.
  */
@@ -223,7 +227,12 @@ SIMDCOMP_NEON_INLINE __m128i _mm_srli_epi16(__m128i a, int imm) {
 /* Whole-register byte shifts and alignment                            */
 /* ------------------------------------------------------------------ */
 
-/* Shift left by imm bytes, shifting in zeros (toward higher lanes). */
+/* Byte shifts.
+ *
+ * Clang already lowers the classic scalar form to EXT / half-register moves,
+ * and that lowering is as fast as writing EXT by hand. GCC does not fold the
+ * scalar form and emits byte loops, so GCC gets explicit NEON instead. */
+#if defined(__clang__)
 SIMDCOMP_NEON_INLINE __m128i _mm_slli_si128(__m128i a, int imm) {
   uint8_t in[16], out[16];
   int i;
@@ -236,7 +245,6 @@ SIMDCOMP_NEON_INLINE __m128i _mm_slli_si128(__m128i a, int imm) {
     out[i] = (i >= imm) ? in[i - imm] : 0;
   return vreinterpretq_s64_u8(vld1q_u8(out));
 }
-/* Shift right by imm bytes, shifting in zeros (toward lower lanes). */
 SIMDCOMP_NEON_INLINE __m128i _mm_srli_si128(__m128i a, int imm) {
   uint8_t in[16], out[16];
   int i;
@@ -249,7 +257,6 @@ SIMDCOMP_NEON_INLINE __m128i _mm_srli_si128(__m128i a, int imm) {
     out[i] = (i + imm < 16) ? in[i + imm] : 0;
   return vreinterpretq_s64_u8(vld1q_u8(out));
 }
-/* Concatenate a:b (a high, b low) and shift right by imm bytes. */
 SIMDCOMP_NEON_INLINE __m128i _mm_alignr_epi8(__m128i a, __m128i b, int imm) {
   uint8_t cat[32], out[16];
   int i;
@@ -261,6 +268,17 @@ SIMDCOMP_NEON_INLINE __m128i _mm_alignr_epi8(__m128i a, __m128i b, int imm) {
     out[i] = (i + imm < 32) ? cat[i + imm] : 0;
   return vreinterpretq_s64_u8(vld1q_u8(out));
 }
+#else
+#define _mm_slli_si128(a, imm)                                                 \
+  vreinterpretq_s64_u8(                                                        \
+      vextq_u8(vdupq_n_u8(0), vreinterpretq_u8_s64(a), (16 - (imm))))
+#define _mm_srli_si128(a, imm)                                                 \
+  vreinterpretq_s64_u8(                                                        \
+      vextq_u8(vreinterpretq_u8_s64(a), vdupq_n_u8(0), (imm)))
+#define _mm_alignr_epi8(a, b, imm)                                             \
+  vreinterpretq_s64_u8(vextq_u8(vreinterpretq_u8_s64(b),                        \
+                               vreinterpretq_u8_s64(a), (imm)))
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Shuffles                                                            */
@@ -285,13 +303,53 @@ SIMDCOMP_NEON_INLINE __m128i _mm_shuffle_epi8(__m128i a, __m128i b) {
 
 /* Select four 32-bit lanes; two control bits per output lane. */
 SIMDCOMP_NEON_INLINE __m128i _mm_shuffle_epi32_impl(__m128i a, int imm) {
-  int32_t s[4], r[4];
-  vst1q_s32(s, vreinterpretq_s32_s64(a));
-  r[0] = s[imm & 3];
-  r[1] = s[(imm >> 2) & 3];
-  r[2] = s[(imm >> 4) & 3];
-  r[3] = s[(imm >> 6) & 3];
-  return vreinterpretq_s64_s32(vld1q_s32(r));
+  uint32x4_t v = vreinterpretq_u32_s64(a);
+  switch (imm) {
+  case 0x00:
+    return vreinterpretq_s64_u32(vdupq_laneq_u32(v, 0));
+  case 0x55:
+    return vreinterpretq_s64_u32(vdupq_laneq_u32(v, 1));
+  case 0xAA:
+    return vreinterpretq_s64_u32(vdupq_laneq_u32(v, 2));
+  case 0xFF:
+    return vreinterpretq_s64_u32(vdupq_laneq_u32(v, 3));
+  case 0x39:
+    return vreinterpretq_s64_u32(vextq_u32(v, v, 1));
+  case 0x4E:
+    return vreinterpretq_s64_u32(vextq_u32(v, v, 2));
+  case 0x93:
+    return vreinterpretq_s64_u32(vextq_u32(v, v, 3));
+  case 0xEE:
+    return vreinterpretq_s64_u32(
+        vcombine_u32(vget_high_u32(v), vget_high_u32(v)));
+  case 0x54:
+    return vreinterpretq_s64_u32(
+        vcombine_u32(vget_low_u32(v), vdup_laneq_u32(v, 1)));
+  default: {
+    const uint8_t b0 = (uint8_t)((imm & 3) * 4);
+    const uint8_t b1 = (uint8_t)(((imm >> 2) & 3) * 4);
+    const uint8_t b2 = (uint8_t)(((imm >> 4) & 3) * 4);
+    const uint8_t b3 = (uint8_t)(((imm >> 6) & 3) * 4);
+    const uint8_t idx[16] = {b0,
+                             (uint8_t)(b0 + 1),
+                             (uint8_t)(b0 + 2),
+                             (uint8_t)(b0 + 3),
+                             b1,
+                             (uint8_t)(b1 + 1),
+                             (uint8_t)(b1 + 2),
+                             (uint8_t)(b1 + 3),
+                             b2,
+                             (uint8_t)(b2 + 1),
+                             (uint8_t)(b2 + 2),
+                             (uint8_t)(b2 + 3),
+                             b3,
+                             (uint8_t)(b3 + 1),
+                             (uint8_t)(b3 + 2),
+                             (uint8_t)(b3 + 3)};
+    return vreinterpretq_s64_u8(
+        vqtbl1q_u8(vreinterpretq_u8_s64(a), vld1q_u8(idx)));
+  }
+  }
 }
 #define _mm_shuffle_epi32(a, imm) _mm_shuffle_epi32_impl((a), (imm))
 

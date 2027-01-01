@@ -17,7 +17,7 @@ endif # debug
 else #intel
     CXX ?= g++-4.7
 # On x86 we target AVX; on ARM (AArch64) NEON is baseline, so no -m flag is
-# needed (the SSE intrinsics are mapped to NEON via include/neon_sse.h).
+# needed. The SIMD kernels run as native NEON.
     ARCH := $(shell uname -m)
 ifneq (,$(filter x86_64 amd64 i386 i686,$(ARCH)))
     SIMDFLAGS ?= -mavx
