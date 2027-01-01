@@ -318,6 +318,18 @@ FINISH_SCALAR:
  *
  * This function DOES NOT use inline assembly instructions. Just intrinsics.
  */
+#if defined(__aarch64__) || defined(_M_ARM64)
+/* 16-wide NEON compare: four 128-bit loads. Used by the ARM galloping
+ * kernel so each skip window covers 256 integers. */
+static ALWAYS_INLINE uint32x4_t neon_cmp16(const uint32_t *p, uint32x4_t match) {
+  uint32x4_t c0 = vceqq_u32(vld1q_u32(p), match);
+  uint32x4_t c1 = vceqq_u32(vld1q_u32(p + 4), match);
+  uint32x4_t c2 = vceqq_u32(vld1q_u32(p + 8), match);
+  uint32x4_t c3 = vceqq_u32(vld1q_u32(p + 12), match);
+  return vorrq_u32(vorrq_u32(c0, c1), vorrq_u32(c2, c3));
+}
+#endif
+
 size_t v3(const uint32_t *rare, const size_t lenRare, const uint32_t *freq,
           const size_t lenFreq, uint32_t *out) {
   if (lenFreq == 0 || lenRare == 0)
@@ -503,9 +515,110 @@ FINISH_SCALAR:
  *
  * This function DOES NOT use assembly. It only relies on intrinsics.
  */
+#if defined(__aarch64__) || defined(_M_ARM64)
+static size_t SIMDgalloping_neon(const uint32_t *rare, const size_t lenRare,
+                                 const uint32_t *freq, const size_t lenFreq,
+                                 uint32_t *out) {
+  if (lenFreq == 0 || lenRare == 0)
+    return 0;
+  if (out == freq) {
+    throw invalid_argument(
+        "matchOut should not be freq, when in doubt, use a distinct output buffer.");
+  }
+  if (lenRare > lenFreq) {
+    throw invalid_argument("mismatch freq/rare (programming error?).");
+  }
+  const uint32_t *const initout(out);
+  const uint32_t veclen = 8;
+  const size_t vecmax = veclen - 1;
+  const size_t freqspace = 32 * veclen;
+  const size_t rarespace = 1;
+
+  const uint32_t *stopFreq = freq + lenFreq - freqspace;
+  const uint32_t *stopRare = rare + lenRare - rarespace;
+  if (freq > stopFreq) {
+    return scalar(freq, lenFreq, rare, lenRare, out);
+  }
+  for (; rare < stopRare; ++rare) {
+    const uint32_t matchRare = *rare;
+    const uint32x4_t Match = vdupq_n_u32(matchRare);
+
+    if (freq[veclen * 31 + vecmax] < matchRare) {
+      uint32_t offset = 1;
+      if (freq + veclen * 32 > stopFreq) {
+        freq += veclen * 32;
+        goto FINISH_SCALAR;
+      }
+      while (freq[veclen * offset * 32 + veclen * 31 + vecmax] < matchRare) {
+        if (freq + veclen * (2 * offset) * 32 <= stopFreq) {
+          offset *= 2;
+        } else if (freq + veclen * (offset + 1) * 32 <= stopFreq) {
+          offset = static_cast<uint32_t>((stopFreq - freq) / (veclen * 32));
+          if (freq[veclen * offset * 32 + veclen * 31 + vecmax] < matchRare) {
+            freq += veclen * offset * 32;
+            goto FINISH_SCALAR;
+          } else {
+            break;
+          }
+        } else {
+          freq += veclen * offset * 32;
+          goto FINISH_SCALAR;
+        }
+      }
+      uint32_t lower = offset / 2;
+      while (lower + 1 != offset) {
+        const uint32_t mid = (lower + offset) / 2;
+        if (freq[veclen * mid * 32 + veclen * 31 + vecmax] < matchRare)
+          lower = mid;
+        else
+          offset = mid;
+      }
+      freq += veclen * offset * 32;
+    }
+    uint32x4_t Q0, Q1, Q2, Q3;
+    if (freq[veclen * 15 + vecmax] >= matchRare) {
+      if (freq[veclen * 7 + vecmax] < matchRare) {
+        Q0 = neon_cmp16(freq + veclen * 8, Match);
+        Q1 = neon_cmp16(freq + veclen * 10, Match);
+        Q2 = neon_cmp16(freq + veclen * 12, Match);
+        Q3 = neon_cmp16(freq + veclen * 14, Match);
+      } else {
+        Q0 = neon_cmp16(freq + veclen * 4, Match);
+        Q1 = neon_cmp16(freq + veclen * 6, Match);
+        Q2 = neon_cmp16(freq + veclen * 0, Match);
+        Q3 = neon_cmp16(freq + veclen * 2, Match);
+      }
+    } else {
+      if (freq[veclen * 23 + vecmax] < matchRare) {
+        Q0 = neon_cmp16(freq + veclen * (8 + 16), Match);
+        Q1 = neon_cmp16(freq + veclen * (10 + 16), Match);
+        Q2 = neon_cmp16(freq + veclen * (12 + 16), Match);
+        Q3 = neon_cmp16(freq + veclen * (14 + 16), Match);
+      } else {
+        Q0 = neon_cmp16(freq + veclen * (4 + 16), Match);
+        Q1 = neon_cmp16(freq + veclen * (6 + 16), Match);
+        Q2 = neon_cmp16(freq + veclen * (0 + 16), Match);
+        Q3 = neon_cmp16(freq + veclen * (2 + 16), Match);
+      }
+    }
+    const uint32x4_t F0 = vorrq_u32(vorrq_u32(Q0, Q1), vorrq_u32(Q2, Q3));
+    if (vmaxvq_u32(F0) != 0) {
+      *out++ = matchRare;
+    }
+  }
+
+FINISH_SCALAR:
+  return (out - initout) + scalar(freq, stopFreq + freqspace - freq, rare,
+                                  stopRare + rarespace - rare, out);
+}
+#endif
+
 size_t SIMDgalloping(const uint32_t *rare, const size_t lenRare,
                      const uint32_t *freq, const size_t lenFreq,
                      uint32_t *out) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+  return SIMDgalloping_neon(rare, lenRare, freq, lenFreq, out);
+#endif
   if (lenFreq == 0 || lenRare == 0)
     return 0;
   if(out == freq) { throw invalid_argument("matchOut should not be freq, when in doubt, use a distinct output buffer."); }

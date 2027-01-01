@@ -4,7 +4,7 @@ on: [push, pull_request]
 
 jobs:
   make-arm:
-    name: "make (SSE intrinsics mapped to ARM NEON)"
+    name: "make (native ARM NEON)"
     if: "! contains(toJSON(github.event.commits.*.message), '[skip ci]') && ! contains(toJSON(github.event.commits.*.message), '[skip github]')"
     runs-on: ubuntu-24.04-arm
     steps:

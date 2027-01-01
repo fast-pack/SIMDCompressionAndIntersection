@@ -7,14 +7,15 @@
 /* ------------------------------------------------------------------ */
 /* SIMD intrinsics                                                     */
 /*                                                                     */
-/* On x86/x64 we pull in the native Intel intrinsics. On AArch64 we    */
-/* use neon_sse.h, which implements the SSE intrinsics used by this    */
-/* library directly with ARM NEON. To keep the existing                */
+/* On x86/x64 we pull in the native Intel intrinsics. On AArch64 the  */
+/* generated SIMD kernels compile through neon_sse.h, which lowers    */
+/* each operation to a NEON instruction. Hand-written kernels use     */
+/* native NEON directly. To keep the existing                         */
 /* `#ifdef __SSE4_1__` / `__SSSE3__` feature gates active on ARM (so   */
 /* the SIMD code paths are selected instead of the scalar fallbacks),  */
 /* we advertise the SSE feature levels that neon_sse.h provides.       */
-/* __AVX2__ is deliberately left undefined: the 256-bit paths fall     */
-/* back to the 128-bit SSE/NEON ones.                                  */
+/* __AVX2__ is left undefined. ARM SIMD galloping pairs two 128-bit  */
+/* NEON registers so each skip window covers 256 integers.             */
 /* ------------------------------------------------------------------ */
 #if defined(__aarch64__) || defined(_M_ARM64)
 #ifndef __SSE2__

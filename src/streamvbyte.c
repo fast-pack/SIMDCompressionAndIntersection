@@ -597,6 +597,7 @@ static uint8_t shuffleTable[256][16] = {
     {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}        // 4444
 };
 
+#if !(defined(__aarch64__) || defined(_M_ARM64))
 // static char HighTo32[16] = {8, 9, -1, -1, 10, 11, -1, -1, 12, 13, -1, -1, 14,
 // 15, -1, -1};
 // Byte Order: {0x0706050403020100, 0x0F0E0D0C0B0A0908}
@@ -605,6 +606,7 @@ static xmm_t High16To32 = {0xFFFF0B0AFFFF0908, 0xFFFF0F0EFFFF0D0C};
 #else
 static xmm_t High16To32 = {8,  9,  -1, -1, 10, 11, -1, -1,
                            12, 13, -1, -1, 14, 15, -1, -1};
+#endif
 #endif
 
 static inline void _write_avx(uint32_t *out, xmm_t Vec) {
@@ -627,6 +629,49 @@ static inline void _write_avx(uint32_t *out, xmm_t Vec) {
 
 #define BroadcastLastXMM 0xFF // bits 0-7 all set to choose highest element
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+static inline uint32x4_t neon_prefix4(uint32x4_t v, uint32x4_t prev) {
+  uint32x4_t t = vaddq_u32(v, vextq_u32(vdupq_n_u32(0), v, 3));
+  t = vaddq_u32(t, vextq_u32(vdupq_n_u32(0), t, 2));
+  return vaddq_u32(t, vdupq_laneq_u32(prev, 3));
+}
+
+/* Prefix-sum eight 16-bit lanes. Used by the all-1-byte Stream VByte path,
+ * where each input byte is at most 255 so the 8-lane sum fits in 16 bits. */
+static inline uint16x8_t neon_prefix8_u16(uint16x8_t v) {
+  v = vaddq_u16(v, vextq_u16(vdupq_n_u16(0), v, 7));
+  v = vaddq_u16(v, vextq_u16(vdupq_n_u16(0), v, 6));
+  return vaddq_u16(v, vextq_u16(vdupq_n_u16(0), v, 4));
+}
+
+static inline xmm_t _write_16bit_avx_d1(uint32_t *out, xmm_t Vec, xmm_t Prev) {
+  uint16x8_t p = neon_prefix8_u16(vreinterpretq_u16_s64(Vec));
+  uint32x4_t prev = vdupq_laneq_u32(vreinterpretq_u32_s64(Prev), 3);
+  /* p already holds inclusive prefix sums across all eight lanes. */
+  uint32x4_t lo = vaddq_u32(vmovl_u16(vget_low_u16(p)), prev);
+  uint32x4_t hi = vaddq_u32(vmovl_u16(vget_high_u16(p)), prev);
+  vst1q_u32(out, lo);
+  vst1q_u32(out + 4, hi);
+  return vreinterpretq_s64_u32(hi);
+}
+
+static inline xmm_t _write_avx_d1(uint32_t *out, xmm_t Vec, xmm_t Prev) {
+  uint32x4_t sum =
+      neon_prefix4(vreinterpretq_u32_s64(Vec), vreinterpretq_u32_s64(Prev));
+  vst1q_u32(out, sum);
+  return vreinterpretq_s64_u32(sum);
+}
+
+static inline xmm_t _decode_avx(uint32_t key,
+                                uint8_t *__restrict__ *dataPtrPtr) {
+  uint8_t len = lengthTable[key];
+  uint8x16_t data = vld1q_u8(*dataPtrPtr);
+  uint8x16_t shuf = vld1q_u8((const uint8_t *)&shuffleTable[key]);
+  uint8x16_t idx = vandq_u8(shuf, vdupq_n_u8(0x8F));
+  *dataPtrPtr += len;
+  return vreinterpretq_s64_u8(vqtbl1q_u8(data, idx));
+}
+#else
 static inline xmm_t _write_16bit_avx_d1(uint32_t *out, xmm_t Vec, xmm_t Prev) {
   // vec == [A B C D E F G H] (16 bit values)
   xmm_t Add = _mm_slli_si128(Vec, 2);               // [- A B C D E F G]
@@ -675,6 +720,7 @@ static inline xmm_t _decode_avx(uint32_t key,
 
   return Data;
 }
+#endif
 
 uint8_t *svb_decode_avx_d1_init(uint32_t *out, uint8_t *__restrict__ keyPtr,
                                 uint8_t *__restrict__ dataPtr, uint64_t count,
@@ -983,6 +1029,23 @@ static inline int find_lower_bound(__m128i *PrevHi, __m128i *PrevLow,
   return (offset + s);
 }
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+static inline void _scan_16bit_avx_d1(xmm_t Vec, xmm_t *PrevHi,
+                                      xmm_t *PrevLow) {
+  uint16x8_t p = neon_prefix8_u16(vreinterpretq_u16_s64(Vec));
+  uint32x4_t prev = vdupq_laneq_u32(vreinterpretq_u32_s64(*PrevHi), 3);
+  /* p already holds inclusive prefix sums across all eight lanes. */
+  uint32x4_t lo = vaddq_u32(vmovl_u16(vget_low_u16(p)), prev);
+  uint32x4_t hi = vaddq_u32(vmovl_u16(vget_high_u16(p)), prev);
+  *PrevLow = vreinterpretq_s64_u32(lo);
+  *PrevHi = vreinterpretq_s64_u32(hi);
+}
+
+static inline xmm_t _scan_avx_d1(xmm_t Vec, xmm_t Prev) {
+  return vreinterpretq_s64_u32(
+      neon_prefix4(vreinterpretq_u32_s64(Vec), vreinterpretq_u32_s64(Prev)));
+}
+#else
 static inline void _scan_16bit_avx_d1(xmm_t Vec, xmm_t *PrevHi,
                                       xmm_t *PrevLow) {
   xmm_t Prev = *PrevHi;
@@ -1007,6 +1070,7 @@ static inline xmm_t _scan_avx_d1(xmm_t Vec, xmm_t Prev) {
   Vec = _mm_add_epi32(Vec, Prev);                   // Cycle 3: [PA PAB PBC PCD]
   return _mm_add_epi32(Vec, Add); // Cycle 4: [PA PAB PABC PABCD]
 }
+#endif
 
 SIMDCOMP_ALIGNED(16)
 int8_t streamvbyte_shuffle_mask_bytes[256] = {
