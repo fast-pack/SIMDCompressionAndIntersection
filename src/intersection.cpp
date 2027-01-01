@@ -575,33 +575,14 @@ static size_t SIMDgalloping_neon(const uint32_t *rare, const size_t lenRare,
       }
       freq += veclen * offset * 32;
     }
-    uint32x4_t Q0, Q1, Q2, Q3;
-    if (freq[veclen * 15 + vecmax] >= matchRare) {
-      if (freq[veclen * 7 + vecmax] < matchRare) {
-        Q0 = neon_cmp16(freq + veclen * 8, Match);
-        Q1 = neon_cmp16(freq + veclen * 10, Match);
-        Q2 = neon_cmp16(freq + veclen * 12, Match);
-        Q3 = neon_cmp16(freq + veclen * 14, Match);
-      } else {
-        Q0 = neon_cmp16(freq + veclen * 4, Match);
-        Q1 = neon_cmp16(freq + veclen * 6, Match);
-        Q2 = neon_cmp16(freq + veclen * 0, Match);
-        Q3 = neon_cmp16(freq + veclen * 2, Match);
-      }
-    } else {
-      if (freq[veclen * 23 + vecmax] < matchRare) {
-        Q0 = neon_cmp16(freq + veclen * (8 + 16), Match);
-        Q1 = neon_cmp16(freq + veclen * (10 + 16), Match);
-        Q2 = neon_cmp16(freq + veclen * (12 + 16), Match);
-        Q3 = neon_cmp16(freq + veclen * (14 + 16), Match);
-      } else {
-        Q0 = neon_cmp16(freq + veclen * (4 + 16), Match);
-        Q1 = neon_cmp16(freq + veclen * (6 + 16), Match);
-        Q2 = neon_cmp16(freq + veclen * (0 + 16), Match);
-        Q3 = neon_cmp16(freq + veclen * (2 + 16), Match);
-      }
-    }
-    const uint32x4_t F0 = vorrq_u32(vorrq_u32(Q0, Q1), vorrq_u32(Q2, Q3));
+    /* Branchless binary search for the only 16-integer block that may hold
+     * matchRare: the branches would be unpredictable. */
+    const uint32_t *block = freq;
+    block += (block[127] < matchRare) ? 128 : 0;
+    block += (block[63] < matchRare) ? 64 : 0;
+    block += (block[31] < matchRare) ? 32 : 0;
+    block += (block[15] < matchRare) ? 16 : 0;
+    const uint32x4_t F0 = neon_cmp16(block, Match);
     if (vmaxvq_u32(F0) != 0) {
       *out++ = matchRare;
     }

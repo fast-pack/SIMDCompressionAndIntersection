@@ -96,7 +96,9 @@ struct CoarseDelta2SIMD {
     uint32x4_t c = vreinterpretq_u32_s64(curr);
     uint32x4_t p = vreinterpretq_u32_s64(prev);
     uint32x4_t t1 = vaddq_u32(c, vextq_u32(vdupq_n_u32(0), c, 2));
-    uint32x4_t hi = vcombine_u32(vget_high_u32(p), vget_high_u32(p));
+    // DUP of the high half: GCC generates slower code with vcombine_u32.
+    uint32x4_t hi =
+        vreinterpretq_u32_u64(vdupq_laneq_u64(vreinterpretq_u64_u32(p), 1));
     return vreinterpretq_s64_u32(vaddq_u32(t1, hi));
 #else
     const __m128i _tmp1 = _mm_add_epi32(_mm_slli_si128(curr, 8), curr);
